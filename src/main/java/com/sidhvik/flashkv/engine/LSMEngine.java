@@ -42,12 +42,21 @@ import java.util.List;
  */
 public final class LSMEngine implements KVStore {
 
-    /** Engine settings for {@link LSMEngine#open(Path, Config)}. Each setting must be at least 1. */
+    /** Engine settings for {@link LSMEngine#open(Path, Config)}. */
     public static final class Config {
         /** Memtable size in bytes that triggers a flush (minimum 1). */
         public long memtableFlushBytes = 1L << 20; // 1 MiB
+
+        /**
+         * WAL size that triggers a memtable flush, in bytes.
+         * Zero uses four times the configured memtable flush threshold.
+         * Negative values are not allowed.
+         */
+        public long walFlushBytes = 0;
+
         /** Number of SSTables that triggers a full merge (minimum 1, which compacts on every flush). */
         public int compactionThreshold = 4;
+
         /** Maximum number of entries in the read cache (minimum 1). */
         public int cacheCapacity = 10_000;
     }
@@ -82,7 +91,8 @@ public final class LSMEngine implements KVStore {
     /**
      * Opens the store, checking the configuration before creating the directory.
      *
-     * @throws IllegalArgumentException if config is null or any setting is less than 1
+     * @throws IllegalArgumentException if config is null or any setting
+     *         is below its documented minimum
      */
     public static LSMEngine open(Path dir, Config config) throws IOException {
         if (config == null) {
@@ -91,6 +101,10 @@ public final class LSMEngine implements KVStore {
         requirePositive("memtableFlushBytes", config.memtableFlushBytes);
         requirePositive("compactionThreshold", config.compactionThreshold);
         requirePositive("cacheCapacity", config.cacheCapacity);
+
+        if (config.walFlushBytes < 0) {
+            throw new IllegalArgumentException("walFlushBytes must be at least 0: " + config.walFlushBytes);
+        }
 
         Files.createDirectories(dir);
         LSMEngine engine = new LSMEngine(dir, config);
@@ -385,8 +399,15 @@ public final class LSMEngine implements KVStore {
         wal = new WriteAheadLog(walPath);
     }
 
+    private boolean walFlushThresholdReached() {
+        if (config.walFlushBytes == 0) {
+            return wal.sizeBytes() / 4 >= config.memtableFlushBytes;
+        }
+        return wal.sizeBytes() >= config.walFlushBytes;
+    }
+
     private void maybeFlush() throws IOException {
-        if (memtable.sizeBytes() >= config.memtableFlushBytes) {
+        if (memtable.sizeBytes() >= config.memtableFlushBytes || walFlushThresholdReached()) {
             flushMemtable();
         }
     }
