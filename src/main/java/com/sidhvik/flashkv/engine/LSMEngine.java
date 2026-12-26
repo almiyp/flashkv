@@ -417,6 +417,10 @@ public final class LSMEngine implements KVStore {
 
     private void flushMemtable() throws IOException {
         if (memtable.isEmpty()) {
+            // All accepted writes are already in SSTables. Discard only a failed WAL.
+            if (wal.needsRotation()) {
+                wal.rotate();
+            }
             return;
         }
         long sequence = nextSequence++;

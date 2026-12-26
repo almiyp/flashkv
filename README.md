@@ -72,7 +72,8 @@ Every write the engine ever performs is sequential. That is why Cassandra can in
 Known limits:
 
 - By default each WAL write is flushed to the OS. A killed process keeps its writes, but a power cut can lose recent changes. Set `config.syncOnWrite = true` before opening the store to wait for `FileDescriptor.sync()` on each `put` and `delete`. In this mode FlashKV syncs the store directory once per WAL open, including creation, rotation and reopening an existing log that may have been created with sync disabled. Windows skips directory sync, as for SSTables.
-- For power-loss durability, use an existing, durable store directory. FlashKV does not sync ancestors of a newly created store directory. In either mode, a failed WAL write or sync can leave the last mutation on disk. Further appends are blocked until a successful rotation or reopen. Reopening alone cannot guarantee recovery from a storage error. Check the device and verify the data before resuming writes.
+- For power-loss durability, use an existing, durable store directory. FlashKV does not sync ancestors of a newly created store directory.
+- In either mode, a failed WAL write or sync can leave the last mutation on disk and block further writes. Resolve the storage error and call `engine.flush()` to resume writing. This replaces the failed log even if the first write failed and the memtable is empty. Verify the data before retrying a failed operation.
 - Open crash-recovery bugs are listed under the [bug label](https://github.com/sidhvik17/flashkv/issues?q=is%3Aissue+is%3Aopen+label%3Abug). Do not store data here that you cannot lose.
 
 ## SSTable file format
@@ -102,6 +103,9 @@ javac -d out (Get-ChildItem src -Recurse -Filter *.java).FullName
 
 # run the test suite (skip list, bloom filter, LRU, WAL, SSTable, engine + crash recovery + locking, benchmark arguments, REPL)
 java -cp out com.sidhvik.flashkv.test.TestRunner
+
+# reproduce the workload shown at the top
+java -cp out com.sidhvik.flashkv.bench.Benchmark 100000
 
 # compare the same workload with and without WAL sync
 java -cp out com.sidhvik.flashkv.bench.Benchmark 1000

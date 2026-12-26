@@ -56,7 +56,8 @@ public final class WriteAheadLog implements Closeable {
     /** Append one mutation. A null value records a tombstone. */
     public void append(String key, byte[] value) throws IOException {
         if (appendFailed) {
-            throw new IOException("WAL unavailable after a previous write or rotation failure");
+            throw new IOException("WAL unavailable after a previous write or rotation failure. "
+                    + "Call engine.flush() after resolving the storage error.");
         }
         byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
         long payloadSize = 2L * Integer.BYTES + keyBytes.length + (value == null ? 0 : value.length);
@@ -170,6 +171,11 @@ public final class WriteAheadLog implements Closeable {
         out.close();
         Files.deleteIfExists(path);
         openForAppend();
+    }
+
+    /** True when a failed write or rotation blocks further appends. */
+    public boolean needsRotation() {
+        return appendFailed;
     }
 
     public long sizeBytes() {

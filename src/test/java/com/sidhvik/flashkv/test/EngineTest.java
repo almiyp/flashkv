@@ -5,6 +5,9 @@ import com.sidhvik.flashkv.engine.LSMEngine;
 import com.sidhvik.flashkv.sstable.SSTableWriter;
 
 import java.io.IOException;
+import java.io.SyncFailedException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,6 +32,7 @@ public final class EngineTest {
         reopenedMemtableGetReturnsDefensiveCopy();
         walRecoveryAfterReopen();
         syncOnWriteSurvivesRotationAndReopen();
+        flushRecoversAfterFailedFirstWrite();
         writesSurviveTornWalRecovery();
         recoveryKeepsOnlyCompleteWalRecords();
         flushedDataSurvivesReopen();
@@ -236,6 +240,63 @@ public final class EngineTest {
                 assertArrayEquals("one".getBytes(StandardCharsets.UTF_8),
                         reopened.get("a"),
                         "mutating WAL-recovered memtable get result must not change store");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void flushRecoversAfterFailedFirstWrite() throws IOException {
+        String os = System.getProperty("os.name");
+        boolean linux = os.equals("Linux");
+        if (!linux && !os.startsWith("Windows")) {
+            return;
+        }
+
+        Path dir = tempDir();
+        try {
+            Path log = dir.resolve("wal.log");
+            LSMEngine.Config config = new LSMEngine.Config();
+            if (linux) {
+                // The null device accepts writes but rejects sync.
+                Files.createSymbolicLink(log, Path.of("/dev/null"));
+                config.syncOnWrite = true;
+            }
+            try (LSMEngine engine = LSMEngine.open(dir, config)) {
+                if (linux) {
+                    try {
+                        engine.put("first", value(1));
+                        throw new AssertionError("sync on the null device succeeded");
+                    } catch (SyncFailedException expected) {
+                        // The failed put left the memtable empty.
+                    }
+                } else {
+                    // Windows enforces the lock against writes from other handles.
+                    try (FileChannel other = FileChannel.open(log, StandardOpenOption.WRITE);
+                         FileLock lock = other.lock()) {
+                        try {
+                            engine.put("first", value(1));
+                            throw new AssertionError("write to locked WAL succeeded");
+                        } catch (IOException expected) {
+                            // Release the lock before flushing.
+                        }
+                    }
+                }
+
+                try {
+                    engine.put("blocked", value(2));
+                    throw new AssertionError("write after failure succeeded");
+                } catch (IOException e) {
+                    assertTrue(e.getMessage().contains("flush()"), "error explains how to recover");
+                }
+                engine.flush();
+                engine.put("later", value(3));
+                engine.closeAbruptly();
+            }
+            try (LSMEngine reopened = LSMEngine.open(dir)) {
+                assertNull(reopened.get("first"), "discard failed write");
+                assertNull(reopened.get("blocked"), "discard blocked write");
+                assertArrayEquals(value(3), reopened.get("later"), "write after flush survives a crash");
             }
         } finally {
             deleteRecursively(dir);

@@ -4,6 +4,7 @@ import com.sidhvik.flashkv.wal.WriteAheadLog;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.SyncFailedException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +25,7 @@ public final class WALTest {
         rotateStartsFresh();
         sizeIncludesExistingLog();
         failedWriteBlocksFurtherAppends();
+        syncOnWriteForcesAppends();
     }
 
     private static void appendAndReplay() throws IOException {
@@ -190,6 +192,40 @@ public final class WALTest {
                 wal.close();
             } catch (IOException expected) {
                 // Closing the buffered stream retries the failed flush.
+            }
+        }
+    }
+
+    private static void syncOnWriteForcesAppends() throws IOException {
+        // The null device accepts writes but cannot be synced, so a failed append proves
+        // that sync was requested. Never rotate this WAL: that would try to delete the device.
+        String os = System.getProperty("os.name", "");
+        Path nullDevice;
+        if (os.equals("Linux")) {
+            nullDevice = Path.of("/dev/null");
+        } else if (os.startsWith("Windows")) {
+            nullDevice = Path.of("NUL");
+        } else {
+            return;
+        }
+
+        try (WriteAheadLog wal = new WriteAheadLog(nullDevice, false)) {
+            wal.append("unsynced", new byte[]{1});
+        }
+
+        try (WriteAheadLog wal = new WriteAheadLog(nullDevice, true)) {
+            boolean syncFailed = false;
+            try {
+                wal.append("synced", new byte[]{1});
+            } catch (SyncFailedException expected) {
+                syncFailed = true;
+            }
+            assertTrue(syncFailed, "append with syncOnWrite syncs the log file");
+            try {
+                wal.append("later", new byte[]{2});
+                throw new AssertionError("accepted another write after a failed sync");
+            } catch (IOException e) {
+                assertTrue(e.getMessage().contains("WAL unavailable"), "blocked after a failed sync");
             }
         }
     }

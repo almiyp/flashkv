@@ -96,7 +96,7 @@ public final class Benchmark {
             long missElapsed = System.nanoTime() - missStart;
 
             System.out.println("FlashKV benchmark — " + numOps + " ops, "
-                    + VALUE_SIZE + "-byte values, sync on write: " + (sync ? "on" : "off"));
+                    + VALUE_SIZE + "-byte values, sync on write: " + (config.syncOnWrite ? "on" : "off"));
             System.out.println(engine.stats());
             System.out.println();
             report("writes      ", numOps, writeElapsed, writeLatencies);
