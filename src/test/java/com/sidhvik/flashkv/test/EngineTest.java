@@ -28,6 +28,7 @@ public final class EngineTest {
         reopenedTableGetReturnsDefensiveCopy();
         reopenedMemtableGetReturnsDefensiveCopy();
         walRecoveryAfterReopen();
+        syncOnWriteSurvivesRotationAndReopen();
         writesSurviveTornWalRecovery();
         recoveryKeepsOnlyCompleteWalRecords();
         flushedDataSurvivesReopen();
@@ -235,6 +236,33 @@ public final class EngineTest {
                 assertArrayEquals("one".getBytes(StandardCharsets.UTF_8),
                         reopened.get("a"),
                         "mutating WAL-recovered memtable get result must not change store");
+            }
+        } finally {
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void syncOnWriteSurvivesRotationAndReopen() throws IOException {
+        LSMEngine.Config config = new LSMEngine.Config();
+        assertTrue(!config.syncOnWrite, "WAL sync is opt-in");
+        config.syncOnWrite = true;
+        Path dir = tempDir();
+        try {
+            LSMEngine engine = LSMEngine.open(dir, config);
+            try {
+                engine.put("old", value(1));
+                engine.flush();
+                // Both mutations must use the new WAL descriptor after rotation.
+                engine.delete("old");
+                engine.put("new", value(2));
+            } finally {
+                engine.closeAbruptly();
+            }
+
+            try (LSMEngine reopened = LSMEngine.open(dir, config)) {
+                assertNull(reopened.get("old"), "synced tombstone shadows the flushed value");
+                assertArrayEquals(value(2), reopened.get("new"), "synced put survives reopen");
+                reopened.put("later", value(3));
             }
         } finally {
             deleteRecursively(dir);

@@ -23,6 +23,7 @@ public final class WALTest {
         failedRecoveryLeavesLogAlone();
         rotateStartsFresh();
         sizeIncludesExistingLog();
+        failedWriteBlocksFurtherAppends();
     }
 
     private static void appendAndReplay() throws IOException {
@@ -161,6 +162,35 @@ public final class WALTest {
 
         } finally {
             Files.deleteIfExists(path);
+        }
+    }
+
+    private static void failedWriteBlocksFurtherAppends() throws IOException {
+        // Linux's full device rejects every write with ENOSPC.
+        Path full = Path.of("/dev/full");
+        if (!System.getProperty("os.name").equals("Linux") || !Files.isWritable(full)) {
+            return;
+        }
+        WriteAheadLog wal = new WriteAheadLog(full);
+        try {
+            try {
+                wal.append("first", new byte[]{1});
+                throw new AssertionError("write to full device succeeded");
+            } catch (IOException expected) {
+                // A failed append may have left an incomplete record.
+            }
+            try {
+                wal.append("later", new byte[]{2});
+                throw new AssertionError("accepted another write after failure");
+            } catch (IOException e) {
+                assertTrue(e.getMessage().contains("WAL unavailable"), "blocked before another write");
+            }
+        } finally {
+            try {
+                wal.close();
+            } catch (IOException expected) {
+                // Closing the buffered stream retries the failed flush.
+            }
         }
     }
 
